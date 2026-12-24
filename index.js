@@ -400,6 +400,39 @@ export function apply(ctx, config = {}) {
     return normalizeBots(await callBotOn(deviceId, 'state', null, { fresh: true }))
   }
 
+  // DS Bot group chats (rooms) travel in the same `state` payload. Member ids
+  // are bot ids, so resolve them against state.bots for a readable list.
+  const normalizeGroups = (state) => {
+    const bots = Array.isArray(state?.bots) ? state.bots : []
+    const names = new Map()
+    for (const bot of bots) {
+      const label = typeof bot.name === 'string' && bot.name !== '' ? bot.name : (typeof bot.id === 'string' ? bot.id : '')
+      if (typeof bot.id === 'string' && bot.id !== '') names.set(bot.id, label)
+      if (typeof bot.sessionId === 'string' && bot.sessionId !== '') names.set(bot.sessionId, label)
+    }
+    const rooms = Array.isArray(state?.rooms) ? state.rooms : []
+    return rooms.map(room => ({
+      id: typeof room.id === 'string' ? room.id : '',
+      name: typeof room.name === 'string' && room.name !== '' ? room.name : '(unnamed)',
+      mode: typeof room.mode === 'string' ? room.mode : undefined,
+      admin: typeof room.admin === 'string' && room.admin !== '' ? (names.get(room.admin) ?? room.admin) : undefined,
+      members: Array.isArray(room.members) ? room.members.map(id => names.get(id) ?? id) : [],
+      notice: typeof room.notice === 'string' && room.notice.trim() !== '' ? room.notice.trim() : undefined,
+    }))
+  }
+
+  const listGroups = async () => normalizeGroups(await callBot('state', null))
+  const listGroupsFrom = async (deviceId) => normalizeGroups(await callBotOn(deviceId, 'state', null, { fresh: true }))
+
+  const formatGroup = (group) => {
+    const parts = [`${group.name} — ${group.id}`]
+    if (group.mode !== undefined) parts.push(`mode: ${group.mode}`)
+    if (group.admin !== undefined) parts.push(`admin: ${group.admin}`)
+    parts.push(`members: ${group.members.length === 0 ? '(none)' : group.members.join(', ')}`)
+    if (group.notice !== undefined) parts.push(`notice: ${group.notice}`)
+    return parts.join(' | ')
+  }
+
   const formatBot = (bot) => `${bot.name}${bot.role === undefined ? '' : ` (${bot.role})`} — ${bot.id}`
 
   const findByAddress = (bots, address) => {
@@ -522,6 +555,53 @@ export function apply(ctx, config = {}) {
         const bots = device.deviceId === targetDeviceId ? await listBots() : await listBotsFrom(device.deviceId)
         if (bots.length === 0) return `${device.name} reports no Bots.`
         return `Bots on ${device.name} (${device.deviceId}):\n${bots.map(formatBot).join('\n')}`
+      },
+    }),
+    tool({
+      name: 'remote_groups',
+      description: 'List the DS Bot group chats (rooms) on the background target device, or on a specific device without changing the target. Pass device to query one host by name, device id or saved alias, or "all" to list every online peer. Returns each group\'s name, id, reply mode, admin, members and notice. Opens a private connection for the call and closes it afterwards; the local window is not affected.',
+      parameters: {
+        type: 'object',
+        properties: {
+          device: { type: 'string', description: 'Optional device name, device id, or saved alias from remote_status/remote_target. Omit to use the background target. Pass "all" to list groups on every online peer device.' },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        const address = String(args?.device ?? '').trim()
+        if (address === '') {
+          const groups = await listGroups()
+          if (groups.length === 0) return 'The remote device reports no group chats.'
+          return groups.map(formatGroup).join('\n')
+        }
+        if (address.toLowerCase() === 'all') {
+          const devices = await listDevices()
+          const selfIds = selfDeviceKeys()
+          const peers = devices.filter(device => !isSelfDevice(device, selfIds))
+          const online = peers.filter(device => device.online)
+          if (online.length === 0) {
+            const known = peers.map(device => `${device.name} (offline)`).join(', ')
+            return `No peer device is online right now.${known === '' ? '' : ` Known peers: ${known}`}`
+          }
+          const sections = []
+          for (const device of online) {
+            try {
+              const groups = device.deviceId === targetDeviceId ? await listGroups() : await listGroupsFrom(device.deviceId)
+              const body = groups.length === 0
+                ? '  (no group chats)'
+                : groups.map(group => `  - ${formatGroup(group)}`).join('\n')
+              sections.push(`${device.name} (${device.deviceId}) — ${groups.length} group${groups.length === 1 ? '' : 's'}:\n${body}`)
+            } catch (error) {
+              sections.push(`${device.name} (${device.deviceId}) — failed: ${error?.message ?? error}`)
+            }
+          }
+          return sections.join('\n\n')
+        }
+        const device = await resolveDevice(address)
+        if (!device.online) throw new Error(`Device ${device.name} (${device.deviceId}) is offline.`)
+        const groups = device.deviceId === targetDeviceId ? await listGroups() : await listGroupsFrom(device.deviceId)
+        if (groups.length === 0) return `${device.name} reports no group chats.`
+        return `Group chats on ${device.name} (${device.deviceId}):\n${groups.map(formatGroup).join('\n')}`
       },
     }),
     tool({
