@@ -93,20 +93,39 @@ export function apply(ctx, config = {}) {
   let targetDeviceId = saved.target
   const aliases = saved.aliases
 
+  // ds-harness-remote 0.6.x publishes the client runtime as
+  // `dsHarnessRemoteClient`; older releases used `dshRemoteClient`. Accept both
+  // service names so the bridge works across remote plugin versions.
+  const REMOTE_SERVICE_NAMES = ['dsHarnessRemoteClient', 'dshRemoteClient']
+  const attachRemote = (sub, serviceName) => {
+    const runtime = sub?.[serviceName] ?? null
+    if (runtime === null) return
+    // If a compatibility alias and the new name are both present, keep the
+    // runtime registered under the preferred (first) name.
+    if (serviceName === 'dshRemoteClient' && remoteClient !== null) return
+    remoteClient = runtime
+    log(ctx, `${serviceName} attached`)
+    try {
+      sub?.effect?.(() => () => {
+        if (remoteClient === runtime) remoteClient = null
+      }, `remote-bot-bridge: ${serviceName}`)
+    } catch { /* ignore */ }
+  }
+
   try {
     if (typeof ctx.inject === 'function') {
-      ctx.inject(['dshRemoteClient'], (sub) => {
-        remoteClient = sub?.dshRemoteClient ?? null
-        log(ctx, `dshRemoteClient ${remoteClient === null ? 'attached (null)' : 'attached'}`)
+      for (const serviceName of REMOTE_SERVICE_NAMES) {
         try {
-          sub?.effect?.(() => () => { remoteClient = null }, 'remote-bot-bridge: dshRemoteClient')
-        } catch { /* ignore */ }
-      })
+          ctx.inject([serviceName], (sub) => attachRemote(sub, serviceName))
+        } catch (error) {
+          warn(ctx, `inject ${serviceName} failed: ${error?.message ?? error}`)
+        }
+      }
     } else {
       warn(ctx, 'ctx.inject unavailable; remote tools will report unavailable')
     }
   } catch (error) {
-    warn(ctx, `inject dshRemoteClient failed: ${error?.message ?? error}`)
+    warn(ctx, `remote service injection failed: ${error?.message ?? error}`)
   }
 
   const api = () => {

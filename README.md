@@ -16,7 +16,7 @@
 
 ```sh
 # 1. 两台机器都装 ds-harness-remote 并登录同一账号
-dsh plugin --profile desktop add -w ds-harness-remote@0.5.17
+dsh plugin --profile desktop add -w ds-harness-remote
 
 # 2. 装本插件
 dsh plugin --profile desktop add dsh-remote-bot-bridge
@@ -25,6 +25,7 @@ dsh plugin --profile desktop add dsh-remote-bot-bridge
 ```
 
 接收方（Host）必须启用 `ds-bot`，且 remote 版本支持 `plugin.route.v1`。
+兼容 `ds-harness-remote` 0.6.x 的 `dsHarnessRemoteClient` 与旧版的 `dshRemoteClient` 服务名。
 
 ## 用法
 
