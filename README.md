@@ -40,9 +40,16 @@ dsh plugin --profile desktop add dsh-remote-bot-bridge
 |---|---|
 | `remote_status` | 登录态、当前后台目标、同账号设备（名字 / deviceId / 在线） |
 | `remote_target` | 可选：固定目标设备或设别名，`"none"` 清除 |
-| `remote_bots` | 列出对端 Bot（名字 + session id） |
+| `remote_bots` | 列出对端 Bot（名字 + session id）；可选 `device` 指定主机，或 `all` 查看所有在线对端 |
 | `remote_send` | 给对端某个 Bot 发消息（`to` 给名字或 id，`message` 给正文） |
 | `remote_ping` | 测冷/热连接耗时，报告协商出的传输路径 |
+
+`remote_bots` 默认查后台目标；也可以临时指定设备，不会改动已记住的目标：
+
+- `remote_bots { "device": "HUGHES-NAS" }`：设备名、deviceId 或已保存的别名
+- `remote_bots { "device": "all" }`：列出所有在线对端，按主机分组
+
+指定设备时走一次性私有连接，用完即关，不会替换连接池，也不会改变 `remote_target`。
 
 消息在对端以「用户输入」的身份进入目标 Bot 的会话（ds-bot 的 `send` 内部走
 `ctx.sessionController.prompt({ mode: 'queue' })`）。

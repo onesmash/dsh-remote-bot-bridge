@@ -245,8 +245,7 @@ export function apply(ctx, config = {}) {
     return json.value
   }
 
-  const callBot = async (endpoint, payload) => {
-    const deviceId = await ensureTarget()
+  const callBotOn = async (deviceId, endpoint, payload, options = {}) => {
     return withRemote(deviceId, async (remote) => {
       let result
       try {
@@ -258,7 +257,12 @@ export function apply(ctx, config = {}) {
         throw new Error(`Remote call failed: ${error?.message ?? error}`)
       }
       return unwrap(result)
-    })
+    }, options)
+  }
+
+  const callBot = async (endpoint, payload) => {
+    const deviceId = await ensureTarget()
+    return callBotOn(deviceId, endpoint, payload)
   }
 
   // ---- device directory ----------------------------------------------------
@@ -311,18 +315,10 @@ export function apply(ctx, config = {}) {
     return device
   }
 
-  // The target a send should use. No host name needed in the common case: a saved
-  // target is reused, and with exactly one other online device that one is picked
-  // and remembered. Only a genuine ambiguity asks the caller to choose.
-  const ensureTarget = async () => {
-    if (targetDeviceId !== null) {
-      const devices = await listDevices()
-      if (devices.some(device => device.deviceId === targetDeviceId)) return targetDeviceId
-      targetDeviceId = null
-    }
-    // A machine registers two device ids: one for its Host role and one for its
-    // Client role. Both are "this machine", so exclude either — remote's own
-    // devices() only filters the Host id and would offer the Client id back.
+  // A machine registers two device ids: one for its Host role and one for its
+  // Client role. Both are "this machine", so exclude either — remote's own
+  // devices() only filters the Host id and would offer the Client id back.
+  const selfDeviceKeys = () => {
     const selfIds = new Set()
     const clientId = signedInIdentity()?.deviceId
     if (typeof clientId === 'string') selfIds.add(clientId)
@@ -334,9 +330,24 @@ export function apply(ctx, config = {}) {
       const localName = hostname()
       if (typeof localName === 'string' && localName !== '') selfIds.add(`name:${localName.toLowerCase()}`)
     } catch { /* hostname is best effort */ }
+    return selfIds
+  }
+
+  const isSelfDevice = (device, selfIds) => selfIds.has(device.deviceId)
+    || selfIds.has(`name:${String(device.name).toLowerCase()}`)
+
+  // The target a send should use. No host name needed in the common case: a saved
+  // target is reused, and with exactly one other online device that one is picked
+  // and remembered. Only a genuine ambiguity asks the caller to choose.
+  const ensureTarget = async () => {
+    if (targetDeviceId !== null) {
+      const devices = await listDevices()
+      if (devices.some(device => device.deviceId === targetDeviceId)) return targetDeviceId
+      targetDeviceId = null
+    }
+    const selfIds = selfDeviceKeys()
     const devices = await listDevices()
-    const peers = devices.filter(device => !selfIds.has(device.deviceId)
-      && !selfIds.has(`name:${String(device.name).toLowerCase()}`))
+    const peers = devices.filter(device => !isSelfDevice(device, selfIds))
     const online = peers.filter(device => device.online)
     if (online.length === 1) {
       targetDeviceId = online[0].deviceId
@@ -351,8 +362,7 @@ export function apply(ctx, config = {}) {
     throw new Error(`Several peers are online (${names}); pick one once with remote_target and it will be remembered.`)
   }
 
-  const listBots = async () => {
-    const state = await callBot('state', null)
+  const normalizeBots = (state) => {
     const bots = Array.isArray(state?.bots) ? state.bots : []
     return bots.map(bot => ({
       id: typeof bot.sessionId === 'string' && bot.sessionId !== '' ? bot.sessionId : bot.id,
@@ -360,6 +370,18 @@ export function apply(ctx, config = {}) {
       role: typeof bot.role === 'string' ? bot.role : undefined,
     }))
   }
+
+  const listBots = async () => {
+    return normalizeBots(await callBot('state', null))
+  }
+
+  // Explicit-device reads use a one-shot private connection so they neither
+  // replace the pooled connection nor touch the remembered background target.
+  const listBotsFrom = async (deviceId) => {
+    return normalizeBots(await callBotOn(deviceId, 'state', null, { fresh: true }))
+  }
+
+  const formatBot = (bot) => `${bot.name}${bot.role === undefined ? '' : ` (${bot.role})`} — ${bot.id}`
 
   const findByAddress = (bots, address) => {
     const wanted = String(address ?? '').trim()
@@ -438,14 +460,49 @@ export function apply(ctx, config = {}) {
     }),
     tool({
       name: 'remote_bots',
-      description: 'List the Bots on the background target device. Opens a private connection for the call and closes it afterwards; the local window is not affected.',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      async run() {
-        const bots = await listBots()
-        if (bots.length === 0) return 'The remote device reports no Bots.'
-        return bots
-          .map(bot => `${bot.name}${bot.role === undefined ? '' : ` (${bot.role})`} — ${bot.id}`)
-          .join('\n')
+      description: 'List the Bots on the background target device, or on a specific device without changing the target. Pass device to query one host by name, device id or saved alias, or "all" to list every online peer. An explicit device uses a private one-shot connection; the remembered background target and the local window are not affected.',
+      parameters: {
+        type: 'object',
+        properties: {
+          device: { type: 'string', description: 'Optional device name, device id, or saved alias from remote_status/remote_target. Omit to use the background target. Pass "all" to list Bots on every online peer device.' },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        const address = String(args?.device ?? '').trim()
+        if (address === '') {
+          const bots = await listBots()
+          if (bots.length === 0) return 'The remote device reports no Bots.'
+          return bots.map(formatBot).join('\n')
+        }
+        if (address.toLowerCase() === 'all') {
+          const devices = await listDevices()
+          const selfIds = selfDeviceKeys()
+          const peers = devices.filter(device => !isSelfDevice(device, selfIds))
+          const online = peers.filter(device => device.online)
+          if (online.length === 0) {
+            const known = peers.map(device => `${device.name} (offline)`).join(', ')
+            return `No peer device is online right now.${known === '' ? '' : ` Known peers: ${known}`}`
+          }
+          const sections = []
+          for (const device of online) {
+            try {
+              const bots = device.deviceId === targetDeviceId ? await listBots() : await listBotsFrom(device.deviceId)
+              const body = bots.length === 0
+                ? '  (no Bots)'
+                : bots.map(bot => `  - ${formatBot(bot)}`).join('\n')
+              sections.push(`${device.name} (${device.deviceId}) — ${bots.length} Bot${bots.length === 1 ? '' : 's'}:\n${body}`)
+            } catch (error) {
+              sections.push(`${device.name} (${device.deviceId}) — failed: ${error?.message ?? error}`)
+            }
+          }
+          return sections.join('\n\n')
+        }
+        const device = await resolveDevice(address)
+        if (!device.online) throw new Error(`Device ${device.name} (${device.deviceId}) is offline.`)
+        const bots = device.deviceId === targetDeviceId ? await listBots() : await listBotsFrom(device.deviceId)
+        if (bots.length === 0) return `${device.name} reports no Bots.`
+        return `Bots on ${device.name} (${device.deviceId}):\n${bots.map(formatBot).join('\n')}`
       },
     }),
     tool({
