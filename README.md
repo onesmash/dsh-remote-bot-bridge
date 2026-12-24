@@ -16,7 +16,7 @@
 
 ```sh
 # 1. 两台机器都装 ds-harness-remote 并登录同一账号
-dsh plugin --profile desktop add -w ds-harness-remote@0.5.17
+dsh plugin --profile desktop add -w ds-harness-remote
 
 # 2. 装本插件
 dsh plugin --profile desktop add dsh-remote-bot-bridge
@@ -25,6 +25,7 @@ dsh plugin --profile desktop add dsh-remote-bot-bridge
 ```
 
 接收方（Host）必须启用 `ds-bot`，且 remote 版本支持 `plugin.route.v1`。
+兼容 `ds-harness-remote` 0.6.x 的 `dsHarnessRemoteClient` 与旧版的 `dshRemoteClient` 服务名。
 
 ## 用法
 
@@ -40,9 +41,25 @@ dsh plugin --profile desktop add dsh-remote-bot-bridge
 |---|---|
 | `remote_status` | 登录态、当前后台目标、同账号设备（名字 / deviceId / 在线） |
 | `remote_target` | 可选：固定目标设备或设别名，`"none"` 清除 |
-| `remote_bots` | 列出对端 Bot（名字 + session id） |
+| `remote_bots` | 列出对端 Bot（名字 + session id）；可选 `device` 指定主机，或 `all` 查看所有在线对端 |
+| `remote_groups` | 列出对端 DS Bot 群聊（名字 + id、回复模式、群主、成员、公告）；可选 `device` 指定主机，或 `all` 查看所有在线对端 |
 | `remote_send` | 给对端某个 Bot 发消息（`to` 给名字或 id，`message` 给正文） |
 | `remote_ping` | 测冷/热连接耗时，报告协商出的传输路径 |
+
+`remote_bots` 默认查后台目标；也可以临时指定设备，不会改动已记住的目标：
+
+- `remote_bots { "device": "HUGHES-NAS" }`：设备名、deviceId 或已保存的别名
+- `remote_bots { "device": "all" }`：列出所有在线对端，按主机分组
+
+指定设备时走一次性私有连接，用完即关，不会替换连接池，也不会改变 `remote_target`。
+
+`remote_groups` 用法同 `remote_bots`：
+
+- `remote_groups`：看后台目标主机的群聊
+- `remote_groups { "device": "HUGHES-NAS" }`：只看某台主机
+- `remote_groups { "device": "all" }`：按主机列出所有在线对端的群聊
+
+每个群返回：名字、id、回复模式（`mode`）、群主（`admin`）、成员（`members`，已解析成 Bot 名）、公告（`notice`）。
 
 消息在对端以「用户输入」的身份进入目标 Bot 的会话（ds-bot 的 `send` 内部走
 `ctx.sessionController.prompt({ mode: 'queue' })`）。
